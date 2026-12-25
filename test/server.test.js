@@ -376,3 +376,27 @@ test('list_sequences returns last_value, or null when unused or unreadable', asy
     `);
   }
 });
+
+test('list_extensions includes available_version alongside existing fields', async () => {
+  const r = await ro.call('list_extensions', {});
+  assert.ok(!r.isError, r.content[0].text);
+  const { extensions } = JSON.parse(r.content[0].text);
+  assert.ok(extensions.length > 0, 'expected at least plpgsql');
+
+  const expected = (await admin.query(`
+    SELECT e.extname AS name,
+           e.extversion AS version,
+           n.nspname AS schema,
+           ae.default_version AS available_version
+    FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace
+    LEFT JOIN pg_available_extensions ae ON ae.name = e.extname
+    ORDER BY e.extname;
+  `)).rows;
+
+  assert.deepEqual(extensions, expected);
+  const plpgsql = extensions.find((e) => e.name === 'plpgsql');
+  assert.ok(plpgsql, 'expected plpgsql');
+  assert.deepEqual(Object.keys(plpgsql).sort(), ['available_version', 'name', 'schema', 'version']);
+  assert.ok(typeof plpgsql.available_version === 'string' && plpgsql.available_version.length > 0);
+});

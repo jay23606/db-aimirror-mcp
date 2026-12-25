@@ -481,15 +481,20 @@ export function register(mcp, db) {
 
   mcp.tool(
     'list_extensions',
-    'List the extensions installed in this database, with the name, version and schema of each. Use it before you rely on one, such as PostGIS functions or pg_stat_statements. '
+    'List the extensions installed in this database, with the name, version, schema and available_version of each. Use it before you rely on one, such as PostGIS functions or pg_stat_statements. '
     + 'Extensions that are available on the server but not installed are not shown: read pg_available_extensions through query for those. Use list_functions to see what your own schemas offer.',
     {},
     async () => {
       try {
         const r = await db.query(
-          `SELECT extname AS name, extversion AS version, n.nspname AS schema
-           FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
-           ORDER BY extname;`,
+          `SELECT e.extname AS name,
+                  e.extversion AS version,
+                  n.nspname AS schema,
+                  ae.default_version AS available_version
+           FROM pg_extension e
+           JOIN pg_namespace n ON n.oid = e.extnamespace
+           LEFT JOIN pg_available_extensions ae ON ae.name = e.extname
+           ORDER BY e.extname;`,
         );
         return ok({ extensions: r.rows });
       } catch (e) {
