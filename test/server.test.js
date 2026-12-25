@@ -212,3 +212,229 @@ test('apply_migration refuses transaction commands, and a failed migration leave
     CREATE FUNCTION mcp_test.two() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 2; END`);
   assert.ok(!ok.isError, ok.content[0].text);
 });
+
+test('describe_table returns accurate composite FKs, handles duplicate constraint names, and shows keys to SELECT-only roles', async () => {
+  await admin.query(`
+    DROP TABLE IF EXISTS mcp_test.fk_child_b, mcp_test.fk_child_a, mcp_test.fk_target_b, mcp_test.fk_target_a, mcp_test.fk_comp_child, mcp_test.fk_comp_parent CASCADE;
+    DROP ROLE IF EXISTS mcp_test_reader;
+
+    CREATE TABLE mcp_test.fk_comp_parent (
+      tenant_id int NOT NULL,
+      id int NOT NULL,
+      PRIMARY KEY (tenant_id, id)
+    );
+    CREATE TABLE mcp_test.fk_comp_child (
+      id serial PRIMARY KEY,
+      tenant_id int NOT NULL,
+      parent_id int NOT NULL,
+      CONSTRAINT comp_fk FOREIGN KEY (tenant_id, parent_id)
+        REFERENCES mcp_test.fk_comp_parent (tenant_id, id)
+        ON UPDATE CASCADE ON DELETE RESTRICT
+    );
+
+    CREATE TABLE mcp_test.fk_target_a (a_id int PRIMARY KEY);
+    CREATE TABLE mcp_test.fk_target_b (b_id int PRIMARY KEY);
+    CREATE TABLE mcp_test.fk_child_a (
+      id int PRIMARY KEY,
+      ref_a int,
+      CONSTRAINT same_fk FOREIGN KEY (ref_a) REFERENCES mcp_test.fk_target_a (a_id)
+    );
+    CREATE TABLE mcp_test.fk_child_b (
+      id int PRIMARY KEY,
+      ref_b int,
+      CONSTRAINT same_fk FOREIGN KEY (ref_b) REFERENCES mcp_test.fk_target_b (b_id)
+    );
+
+    CREATE ROLE mcp_test_reader LOGIN PASSWORD 'reader-pass';
+    GRANT USAGE ON SCHEMA mcp_test TO mcp_test_reader;
+    GRANT SELECT ON mcp_test.fk_comp_parent, mcp_test.fk_comp_child,
+      mcp_test.fk_target_a, mcp_test.fk_target_b,
+      mcp_test.fk_child_a, mcp_test.fk_child_b TO mcp_test_reader;
+  `);
+
+  const readerUrl = new URL(DATABASE_URL);
+  readerUrl.username = 'mcp_test_reader';
+  readerUrl.password = 'reader-pass';
+  const readerServer = await startServer(34103, { DATABASE_URL: readerUrl.toString() });
+
+  const parse = (r) => {
+    assert.ok(!r.isError, r.content[0].text);
+    return JSON.parse(r.content[0].text);
+  };
+
+  try {
+    // 1. Composite FK must pair columns position-by-position (2 rows, not 4).
+    const compOwner = parse(await ro.call('describe_table', { schema: 'mcp_test', table: 'fk_comp_child' }));
+    assert.deepEqual(compOwner.primary_key, ['id']);
+    assert.deepEqual(compOwner.foreign_keys, [
+      {
+        constraint_name: 'comp_fk',
+        column_name: 'tenant_id',
+        foreign_schema: 'mcp_test',
+        foreign_table: 'fk_comp_parent',
+        foreign_column: 'tenant_id',
+        update_rule: 'CASCADE',
+        delete_rule: 'RESTRICT',
+      },
+      {
+        constraint_name: 'comp_fk',
+        column_name: 'parent_id',
+        foreign_schema: 'mcp_test',
+        foreign_table: 'fk_comp_parent',
+        foreign_column: 'id',
+        update_rule: 'CASCADE',
+        delete_rule: 'RESTRICT',
+      },
+    ]);
+
+    // 2. Duplicate constraint names on different tables must not mix keys.
+    const childAOwner = parse(await ro.call('describe_table', { schema: 'mcp_test', table: 'fk_child_a' }));
+    const childBOwner = parse(await ro.call('describe_table', { schema: 'mcp_test', table: 'fk_child_b' }));
+    assert.deepEqual(childAOwner.foreign_keys, [{
+      constraint_name: 'same_fk',
+      column_name: 'ref_a',
+      foreign_schema: 'mcp_test',
+      foreign_table: 'fk_target_a',
+      foreign_column: 'a_id',
+      update_rule: 'NO ACTION',
+      delete_rule: 'NO ACTION',
+    }]);
+    assert.deepEqual(childBOwner.foreign_keys, [{
+      constraint_name: 'same_fk',
+      column_name: 'ref_b',
+      foreign_schema: 'mcp_test',
+      foreign_table: 'fk_target_b',
+      foreign_column: 'b_id',
+      update_rule: 'NO ACTION',
+      delete_rule: 'NO ACTION',
+    }]);
+
+    // 3. SELECT-only role sees the same primary key and foreign keys as the owner.
+    const compReader = parse(await readerServer.call('describe_table', { schema: 'mcp_test', table: 'fk_comp_child' }));
+    assert.deepEqual(compReader.primary_key, compOwner.primary_key);
+    assert.deepEqual(compReader.foreign_keys, compOwner.foreign_keys);
+
+    const parentReader = parse(await readerServer.call('describe_table', { schema: 'mcp_test', table: 'fk_comp_parent' }));
+    assert.deepEqual(parentReader.primary_key, ['tenant_id', 'id']);
+  } finally {
+    await readerServer.client?.close();
+    readerServer.child.kill();
+    await admin.query(`
+      REVOKE ALL ON ALL TABLES IN SCHEMA mcp_test FROM mcp_test_reader;
+      REVOKE USAGE ON SCHEMA mcp_test FROM mcp_test_reader;
+      DROP ROLE IF EXISTS mcp_test_reader;
+      DROP TABLE IF EXISTS mcp_test.fk_child_b, mcp_test.fk_child_a, mcp_test.fk_target_b, mcp_test.fk_target_a, mcp_test.fk_comp_child, mcp_test.fk_comp_parent CASCADE;
+    `);
+  }
+});
+
+test('list_sequences returns last_value, or null when unused or unreadable', async () => {
+  await admin.query(`
+    DROP SEQUENCE IF EXISTS mcp_test.unused_seq;
+    DROP ROLE IF EXISTS mcp_test_seq_reader;
+    CREATE SEQUENCE mcp_test.unused_seq START 10 INCREMENT 2;
+    CREATE ROLE mcp_test_seq_reader LOGIN PASSWORD 'seq-pass';
+    GRANT USAGE ON SCHEMA mcp_test TO mcp_test_seq_reader;
+  `);
+
+  const readerUrl = new URL(DATABASE_URL);
+  readerUrl.username = 'mcp_test_seq_reader';
+  readerUrl.password = 'seq-pass';
+  const readerServer = await startServer(34104, { DATABASE_URL: readerUrl.toString() });
+
+  const parse = (r) => {
+    assert.ok(!r.isError, r.content[0].text);
+    return JSON.parse(r.content[0].text).sequences;
+  };
+
+  try {
+    const seqs = parse(await ro.call('list_sequences', { schema: 'mcp_test' }));
+    const used = seqs.find((s) => s.name === 'items_id_seq');
+    const unused = seqs.find((s) => s.name === 'unused_seq');
+    assert.ok(used, 'expected items_id_seq');
+    assert.ok(unused, 'expected unused_seq');
+    for (const key of ['schema', 'name', 'data_type', 'start_value', 'minimum_value', 'maximum_value', 'increment', 'last_value']) {
+      assert.ok(Object.hasOwn(used, key), `missing field ${key}`);
+    }
+    assert.equal(Number(used.last_value) >= 2, true, `expected used last_value >= 2, got ${used.last_value}`);
+    assert.equal(unused.start_value, '10');
+    assert.equal(unused.increment, '2');
+    assert.equal(unused.last_value, null);
+
+    // Role without USAGE/SELECT on the sequence gets last_value: null.
+    const readerSeqs = parse(await readerServer.call('list_sequences', { schema: 'mcp_test' }));
+    const readerUsed = readerSeqs.find((s) => s.name === 'items_id_seq');
+    assert.ok(readerUsed, 'expected items_id_seq visible in schema');
+    assert.equal(readerUsed.last_value, null);
+  } finally {
+    await readerServer.client?.close();
+    readerServer.child.kill();
+    await admin.query(`
+      REVOKE USAGE ON SCHEMA mcp_test FROM mcp_test_seq_reader;
+      DROP ROLE IF EXISTS mcp_test_seq_reader;
+      DROP SEQUENCE IF EXISTS mcp_test.unused_seq;
+    `);
+  }
+});
+
+test('list_extensions includes available_version alongside existing fields', async () => {
+  const r = await ro.call('list_extensions', {});
+  assert.ok(!r.isError, r.content[0].text);
+  const { extensions } = JSON.parse(r.content[0].text);
+  assert.ok(extensions.length > 0, 'expected at least plpgsql');
+
+  const expected = (await admin.query(`
+    SELECT e.extname AS name,
+           e.extversion AS version,
+           n.nspname AS schema,
+           ae.default_version AS available_version
+    FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace
+    LEFT JOIN pg_available_extensions ae ON ae.name = e.extname
+    ORDER BY e.extname;
+  `)).rows;
+
+  assert.deepEqual(extensions, expected);
+  const plpgsql = extensions.find((e) => e.name === 'plpgsql');
+  assert.ok(plpgsql, 'expected plpgsql');
+  assert.deepEqual(Object.keys(plpgsql).sort(), ['available_version', 'name', 'schema', 'version']);
+  assert.ok(typeof plpgsql.available_version === 'string' && plpgsql.available_version.length > 0);
+});
+
+test('list_triggers works with no filter, by schema, and by table', async () => {
+  await admin.query(`
+    DROP SCHEMA IF EXISTS mcp_test_other CASCADE;
+    CREATE SCHEMA mcp_test_other;
+    CREATE TABLE mcp_test.other_items (id serial PRIMARY KEY);
+    CREATE TABLE mcp_test_other.ext_items (id serial PRIMARY KEY);
+    CREATE FUNCTION mcp_test.noop_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+    CREATE TRIGGER trig_items BEFORE INSERT ON mcp_test.items FOR EACH ROW EXECUTE FUNCTION mcp_test.noop_trigger();
+    CREATE TRIGGER trig_other BEFORE INSERT ON mcp_test.other_items FOR EACH ROW EXECUTE FUNCTION mcp_test.noop_trigger();
+    CREATE TRIGGER trig_ext BEFORE INSERT ON mcp_test_other.ext_items FOR EACH ROW EXECUTE FUNCTION mcp_test.noop_trigger();
+  `);
+  try {
+    const parse = (r) => {
+      assert.ok(!r.isError, r.content[0].text);
+      return JSON.parse(r.content[0].text).triggers;
+    };
+
+    const all = parse(await ro.call('list_triggers', {}));
+    for (const name of ['trig_items', 'trig_other', 'trig_ext']) {
+      assert.ok(all.some((t) => t.name === name), `expected ${name} with no filter`);
+    }
+
+    const bySchema = parse(await ro.call('list_triggers', { schema: 'mcp_test' }));
+    assert.deepEqual(
+      bySchema.map((t) => `${t.schema}.${t.table}.${t.name}`),
+      ['mcp_test.items.trig_items', 'mcp_test.other_items.trig_other'],
+    );
+
+    const byTable = parse(await ro.call('list_triggers', { schema: 'mcp_test', table: 'items' }));
+    assert.deepEqual(
+      byTable.map((t) => `${t.schema}.${t.table}.${t.name}`),
+      ['mcp_test.items.trig_items'],
+    );
+  } finally {
+    await admin.query('DROP SCHEMA IF EXISTS mcp_test_other CASCADE');
+  }
+});

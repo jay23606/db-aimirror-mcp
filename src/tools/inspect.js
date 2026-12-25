@@ -108,40 +108,51 @@ export function register(mcp, db) {
           ),
           db.query(
             `
-            SELECT kcu.column_name
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON tc.constraint_name = kcu.constraint_name
-             AND tc.table_schema = kcu.table_schema
-            WHERE tc.table_schema = $1 AND tc.table_name = $2
-              AND tc.constraint_type = 'PRIMARY KEY'
-            ORDER BY kcu.ordinal_position;
+            SELECT a.attname AS column_name
+            FROM pg_constraint con
+            JOIN pg_class c ON c.oid = con.conrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
+            JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+            WHERE n.nspname = $1 AND c.relname = $2
+              AND con.contype = 'p'
+            ORDER BY k.ord;
             `,
             [schema, table],
           ),
           db.query(
             `
             SELECT
-              tc.constraint_name,
-              kcu.column_name,
-              ccu.table_schema AS foreign_schema,
-              ccu.table_name AS foreign_table,
-              ccu.column_name AS foreign_column,
-              rc.update_rule,
-              rc.delete_rule
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON tc.constraint_name = kcu.constraint_name
-             AND tc.table_schema = kcu.table_schema
-            JOIN information_schema.constraint_column_usage ccu
-              ON ccu.constraint_name = tc.constraint_name
-             AND ccu.table_schema = tc.table_schema
-            JOIN information_schema.referential_constraints rc
-              ON rc.constraint_name = tc.constraint_name
-             AND rc.constraint_schema = tc.table_schema
-            WHERE tc.table_schema = $1 AND tc.table_name = $2
-              AND tc.constraint_type = 'FOREIGN KEY'
-            ORDER BY tc.constraint_name, kcu.ordinal_position;
+              con.conname AS constraint_name,
+              src_att.attname AS column_name,
+              ref_ns.nspname AS foreign_schema,
+              ref_cls.relname AS foreign_table,
+              ref_att.attname AS foreign_column,
+              CASE con.confupdtype
+                WHEN 'a' THEN 'NO ACTION'
+                WHEN 'r' THEN 'RESTRICT'
+                WHEN 'c' THEN 'CASCADE'
+                WHEN 'n' THEN 'SET NULL'
+                WHEN 'd' THEN 'SET DEFAULT'
+              END AS update_rule,
+              CASE con.confdeltype
+                WHEN 'a' THEN 'NO ACTION'
+                WHEN 'r' THEN 'RESTRICT'
+                WHEN 'c' THEN 'CASCADE'
+                WHEN 'n' THEN 'SET NULL'
+                WHEN 'd' THEN 'SET DEFAULT'
+              END AS delete_rule
+            FROM pg_constraint con
+            JOIN pg_class src_cls ON src_cls.oid = con.conrelid
+            JOIN pg_namespace src_ns ON src_ns.oid = src_cls.relnamespace
+            JOIN pg_class ref_cls ON ref_cls.oid = con.confrelid
+            JOIN pg_namespace ref_ns ON ref_ns.oid = ref_cls.relnamespace
+            JOIN unnest(con.conkey, con.confkey) WITH ORDINALITY AS k(src_attnum, ref_attnum, ord) ON true
+            JOIN pg_attribute src_att ON src_att.attrelid = con.conrelid AND src_att.attnum = k.src_attnum
+            JOIN pg_attribute ref_att ON ref_att.attrelid = con.confrelid AND ref_att.attnum = k.ref_attnum
+            WHERE src_ns.nspname = $1 AND src_cls.relname = $2
+              AND con.contype = 'f'
+            ORDER BY con.conname, k.ord;
             `,
             [schema, table],
           ),
@@ -347,29 +358,30 @@ export function register(mcp, db) {
 
   mcp.tool(
     'list_sequences',
-    'List sequences, the counters behind automatic ids, with their data type, start, minimum, maximum and step. '
-    + 'It does not return the current value: read last_value from pg_sequences through query for that. System and Supabase schemas are left out unless you name one.',
+    'List sequences, the counters behind automatic ids, with their data type, start, minimum, maximum, step and last value. '
+    + 'last_value is null when the sequence has not been used yet or when the current role cannot read it. System and Supabase schemas are left out unless you name one.',
     { schema: z.string().optional().describe('Only this schema. Leave it out for all your own schemas.') },
     async ({ schema }) => {
       try {
         const params = [];
-        let where = `sequence_schema NOT IN (${HIDDEN_SCHEMAS.map((s) => `'${s}'`).join(',')})`;
+        let where = `schemaname NOT IN (${HIDDEN_SCHEMAS.map((s) => `'${s}'`).join(',')})`;
         if (schema) {
           params.push(schema);
-          where = `sequence_schema = $1`;
+          where = `schemaname = $1`;
         }
         const r = await db.query(
           `
-          SELECT sequence_schema AS schema,
-                 sequence_name AS name,
-                 data_type,
+          SELECT schemaname AS schema,
+                 sequencename AS name,
+                 data_type::text AS data_type,
                  start_value,
-                 minimum_value,
-                 maximum_value,
-                 increment
-          FROM information_schema.sequences
+                 min_value AS minimum_value,
+                 max_value AS maximum_value,
+                 increment_by AS increment,
+                 last_value
+          FROM pg_sequences
           WHERE ${where}
-          ORDER BY sequence_schema, sequence_name;
+          ORDER BY schemaname, sequencename;
           `,
           params,
         );
@@ -437,7 +449,7 @@ export function register(mcp, db) {
                  action_statement
           FROM information_schema.triggers
           ${where}
-          ORDER BY schema, table, name;
+          ORDER BY event_object_schema, event_object_table, trigger_name;
           `,
           params,
         );
@@ -469,15 +481,20 @@ export function register(mcp, db) {
 
   mcp.tool(
     'list_extensions',
-    'List the extensions installed in this database, with the name, version and schema of each. Use it before you rely on one, such as PostGIS functions or pg_stat_statements. '
+    'List the extensions installed in this database, with the name, version, schema and available_version of each. Use it before you rely on one, such as PostGIS functions or pg_stat_statements. '
     + 'Extensions that are available on the server but not installed are not shown: read pg_available_extensions through query for those. Use list_functions to see what your own schemas offer.',
     {},
     async () => {
       try {
         const r = await db.query(
-          `SELECT extname AS name, extversion AS version, n.nspname AS schema
-           FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
-           ORDER BY extname;`,
+          `SELECT e.extname AS name,
+                  e.extversion AS version,
+                  n.nspname AS schema,
+                  ae.default_version AS available_version
+           FROM pg_extension e
+           JOIN pg_namespace n ON n.oid = e.extnamespace
+           LEFT JOIN pg_available_extensions ae ON ae.name = e.extname
+           ORDER BY e.extname;`,
         );
         return ok({ extensions: r.rows });
       } catch (e) {
