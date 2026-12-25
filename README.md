@@ -22,6 +22,8 @@ Open `http://localhost:3000`. The questions and steps are prepared, but every qu
 
 ## Listed on Glama
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-scalingwolf-db-aimirror-mcp-34a6227b/badge.svg)](https://www.tensorblock.co/mcp/servers/github-scalingwolf-db-aimirror-mcp-34a6227b)
+
 [![DB AI Mirror MCP on Glama](https://glama.ai/mcp/servers/scalingwolf/db-aimirror-mcp/badges/score.svg)](https://glama.ai/mcp/servers/scalingwolf/db-aimirror-mcp)
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/scalingwolf/db-aimirror-mcp)
 
