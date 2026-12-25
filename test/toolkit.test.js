@@ -87,6 +87,20 @@ test('suggest_indexes', async () => {
   assert.equal((await admin.query("SELECT count(*)::int AS n FROM pg_indexes WHERE schemaname = 'mcp_kit' AND tablename = 'orders'")).rows[0].n, 1);
 });
 
+test('suggest_indexes skips a small table and keeps one without statistics', async () => {
+  await admin.query(`CREATE TABLE mcp_kit.tiny (id int, status text); INSERT INTO mcp_kit.tiny VALUES (1, 'a'), (2, 'b'); ANALYZE mcp_kit.tiny;
+    CREATE TABLE mcp_kit.fresh (id int, status text);`);
+  try {
+    const small = (await call('suggest_indexes', { sql: "SELECT * FROM mcp_kit.tiny WHERE status = 'a'" })).json;
+    assert.deepEqual(small.suggestions, []);
+    assert.match(small.note, /mcp_kit\.tiny[\s\S]*fewer than 5,000 rows/);
+    const fresh = (await call('suggest_indexes', { sql: "SELECT * FROM mcp_kit.fresh WHERE status = 'a'" })).json;
+    assert.match(fresh.suggestions[0].statement, /ON "mcp_kit"\."fresh" \("status"\)/);
+  } finally {
+    await admin.query('DROP TABLE mcp_kit.tiny, mcp_kit.fresh');
+  }
+});
+
 test('profile_table finds the planted problems', async () => {
   const { json, text } = await call('profile_table', { schema: 'mcp_kit', table: 'customers' });
   assert.ok(json, text);
