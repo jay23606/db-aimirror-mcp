@@ -108,40 +108,51 @@ export function register(mcp, db) {
           ),
           db.query(
             `
-            SELECT kcu.column_name
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON tc.constraint_name = kcu.constraint_name
-             AND tc.table_schema = kcu.table_schema
-            WHERE tc.table_schema = $1 AND tc.table_name = $2
-              AND tc.constraint_type = 'PRIMARY KEY'
-            ORDER BY kcu.ordinal_position;
+            SELECT a.attname AS column_name
+            FROM pg_constraint con
+            JOIN pg_class c ON c.oid = con.conrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
+            JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+            WHERE n.nspname = $1 AND c.relname = $2
+              AND con.contype = 'p'
+            ORDER BY k.ord;
             `,
             [schema, table],
           ),
           db.query(
             `
             SELECT
-              tc.constraint_name,
-              kcu.column_name,
-              ccu.table_schema AS foreign_schema,
-              ccu.table_name AS foreign_table,
-              ccu.column_name AS foreign_column,
-              rc.update_rule,
-              rc.delete_rule
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON tc.constraint_name = kcu.constraint_name
-             AND tc.table_schema = kcu.table_schema
-            JOIN information_schema.constraint_column_usage ccu
-              ON ccu.constraint_name = tc.constraint_name
-             AND ccu.table_schema = tc.table_schema
-            JOIN information_schema.referential_constraints rc
-              ON rc.constraint_name = tc.constraint_name
-             AND rc.constraint_schema = tc.table_schema
-            WHERE tc.table_schema = $1 AND tc.table_name = $2
-              AND tc.constraint_type = 'FOREIGN KEY'
-            ORDER BY tc.constraint_name, kcu.ordinal_position;
+              con.conname AS constraint_name,
+              src_att.attname AS column_name,
+              ref_ns.nspname AS foreign_schema,
+              ref_cls.relname AS foreign_table,
+              ref_att.attname AS foreign_column,
+              CASE con.confupdtype
+                WHEN 'a' THEN 'NO ACTION'
+                WHEN 'r' THEN 'RESTRICT'
+                WHEN 'c' THEN 'CASCADE'
+                WHEN 'n' THEN 'SET NULL'
+                WHEN 'd' THEN 'SET DEFAULT'
+              END AS update_rule,
+              CASE con.confdeltype
+                WHEN 'a' THEN 'NO ACTION'
+                WHEN 'r' THEN 'RESTRICT'
+                WHEN 'c' THEN 'CASCADE'
+                WHEN 'n' THEN 'SET NULL'
+                WHEN 'd' THEN 'SET DEFAULT'
+              END AS delete_rule
+            FROM pg_constraint con
+            JOIN pg_class src_cls ON src_cls.oid = con.conrelid
+            JOIN pg_namespace src_ns ON src_ns.oid = src_cls.relnamespace
+            JOIN pg_class ref_cls ON ref_cls.oid = con.confrelid
+            JOIN pg_namespace ref_ns ON ref_ns.oid = ref_cls.relnamespace
+            JOIN unnest(con.conkey, con.confkey) WITH ORDINALITY AS k(src_attnum, ref_attnum, ord) ON true
+            JOIN pg_attribute src_att ON src_att.attrelid = con.conrelid AND src_att.attnum = k.src_attnum
+            JOIN pg_attribute ref_att ON ref_att.attrelid = con.confrelid AND ref_att.attnum = k.ref_attnum
+            WHERE src_ns.nspname = $1 AND src_cls.relname = $2
+              AND con.contype = 'f'
+            ORDER BY con.conname, k.ord;
             `,
             [schema, table],
           ),

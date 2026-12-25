@@ -212,3 +212,118 @@ test('apply_migration refuses transaction commands, and a failed migration leave
     CREATE FUNCTION mcp_test.two() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 2; END`);
   assert.ok(!ok.isError, ok.content[0].text);
 });
+
+test('describe_table returns accurate composite FKs, handles duplicate constraint names, and shows keys to SELECT-only roles', async () => {
+  await admin.query(`
+    DROP TABLE IF EXISTS mcp_test.fk_child_b, mcp_test.fk_child_a, mcp_test.fk_target_b, mcp_test.fk_target_a, mcp_test.fk_comp_child, mcp_test.fk_comp_parent CASCADE;
+    DROP ROLE IF EXISTS mcp_test_reader;
+
+    CREATE TABLE mcp_test.fk_comp_parent (
+      tenant_id int NOT NULL,
+      id int NOT NULL,
+      PRIMARY KEY (tenant_id, id)
+    );
+    CREATE TABLE mcp_test.fk_comp_child (
+      id serial PRIMARY KEY,
+      tenant_id int NOT NULL,
+      parent_id int NOT NULL,
+      CONSTRAINT comp_fk FOREIGN KEY (tenant_id, parent_id)
+        REFERENCES mcp_test.fk_comp_parent (tenant_id, id)
+        ON UPDATE CASCADE ON DELETE RESTRICT
+    );
+
+    CREATE TABLE mcp_test.fk_target_a (a_id int PRIMARY KEY);
+    CREATE TABLE mcp_test.fk_target_b (b_id int PRIMARY KEY);
+    CREATE TABLE mcp_test.fk_child_a (
+      id int PRIMARY KEY,
+      ref_a int,
+      CONSTRAINT same_fk FOREIGN KEY (ref_a) REFERENCES mcp_test.fk_target_a (a_id)
+    );
+    CREATE TABLE mcp_test.fk_child_b (
+      id int PRIMARY KEY,
+      ref_b int,
+      CONSTRAINT same_fk FOREIGN KEY (ref_b) REFERENCES mcp_test.fk_target_b (b_id)
+    );
+
+    CREATE ROLE mcp_test_reader LOGIN PASSWORD 'reader-pass';
+    GRANT USAGE ON SCHEMA mcp_test TO mcp_test_reader;
+    GRANT SELECT ON mcp_test.fk_comp_parent, mcp_test.fk_comp_child,
+      mcp_test.fk_target_a, mcp_test.fk_target_b,
+      mcp_test.fk_child_a, mcp_test.fk_child_b TO mcp_test_reader;
+  `);
+
+  const readerUrl = new URL(DATABASE_URL);
+  readerUrl.username = 'mcp_test_reader';
+  readerUrl.password = 'reader-pass';
+  const readerServer = await startServer(34103, { DATABASE_URL: readerUrl.toString() });
+
+  const parse = (r) => {
+    assert.ok(!r.isError, r.content[0].text);
+    return JSON.parse(r.content[0].text);
+  };
+
+  try {
+    // 1. Composite FK must pair columns position-by-position (2 rows, not 4).
+    const compOwner = parse(await ro.call('describe_table', { schema: 'mcp_test', table: 'fk_comp_child' }));
+    assert.deepEqual(compOwner.primary_key, ['id']);
+    assert.deepEqual(compOwner.foreign_keys, [
+      {
+        constraint_name: 'comp_fk',
+        column_name: 'tenant_id',
+        foreign_schema: 'mcp_test',
+        foreign_table: 'fk_comp_parent',
+        foreign_column: 'tenant_id',
+        update_rule: 'CASCADE',
+        delete_rule: 'RESTRICT',
+      },
+      {
+        constraint_name: 'comp_fk',
+        column_name: 'parent_id',
+        foreign_schema: 'mcp_test',
+        foreign_table: 'fk_comp_parent',
+        foreign_column: 'id',
+        update_rule: 'CASCADE',
+        delete_rule: 'RESTRICT',
+      },
+    ]);
+
+    // 2. Duplicate constraint names on different tables must not mix keys.
+    const childAOwner = parse(await ro.call('describe_table', { schema: 'mcp_test', table: 'fk_child_a' }));
+    const childBOwner = parse(await ro.call('describe_table', { schema: 'mcp_test', table: 'fk_child_b' }));
+    assert.deepEqual(childAOwner.foreign_keys, [{
+      constraint_name: 'same_fk',
+      column_name: 'ref_a',
+      foreign_schema: 'mcp_test',
+      foreign_table: 'fk_target_a',
+      foreign_column: 'a_id',
+      update_rule: 'NO ACTION',
+      delete_rule: 'NO ACTION',
+    }]);
+    assert.deepEqual(childBOwner.foreign_keys, [{
+      constraint_name: 'same_fk',
+      column_name: 'ref_b',
+      foreign_schema: 'mcp_test',
+      foreign_table: 'fk_target_b',
+      foreign_column: 'b_id',
+      update_rule: 'NO ACTION',
+      delete_rule: 'NO ACTION',
+    }]);
+
+    // 3. SELECT-only role sees the same primary key and foreign keys as the owner.
+    const compReader = parse(await readerServer.call('describe_table', { schema: 'mcp_test', table: 'fk_comp_child' }));
+    assert.deepEqual(compReader.primary_key, compOwner.primary_key);
+    assert.deepEqual(compReader.foreign_keys, compOwner.foreign_keys);
+
+    const parentReader = parse(await readerServer.call('describe_table', { schema: 'mcp_test', table: 'fk_comp_parent' }));
+    assert.deepEqual(parentReader.primary_key, ['tenant_id', 'id']);
+  } finally {
+    await readerServer.client?.close();
+    readerServer.child.kill();
+    await admin.query(`
+      REVOKE ALL ON ALL TABLES IN SCHEMA mcp_test FROM mcp_test_reader;
+      REVOKE USAGE ON SCHEMA mcp_test FROM mcp_test_reader;
+      DROP ROLE IF EXISTS mcp_test_reader;
+      DROP TABLE IF EXISTS mcp_test.fk_child_b, mcp_test.fk_child_a, mcp_test.fk_target_b, mcp_test.fk_target_a, mcp_test.fk_comp_child, mcp_test.fk_comp_parent CASCADE;
+    `);
+  }
+});
