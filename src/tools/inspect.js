@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { err, ok } from '../toolkit/common.js';
 
 const HIDDEN_SCHEMAS = [
   'information_schema',
@@ -18,14 +19,6 @@ const HIDDEN_SCHEMAS = [
   'pgsodium_masks',
   'cron',
 ];
-
-function ok(data) {
-  return { content: [{ type: 'text', text: JSON.stringify(data) }] };
-}
-
-function err(message) {
-  return { isError: true, content: [{ type: 'text', text: message }] };
-}
 
 function schemaFilter(includeInternal) {
   return includeInternal

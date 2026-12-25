@@ -1,12 +1,5 @@
 import { z } from 'zod';
-
-function ok(data) {
-  return { content: [{ type: 'text', text: JSON.stringify(data) }] };
-}
-
-function err(message) {
-  return { isError: true, content: [{ type: 'text', text: message }] };
-}
+import { err, ok } from '../toolkit/common.js';
 
 // Known migration tables we'll probe.
 const MIGRATION_TABLES = [

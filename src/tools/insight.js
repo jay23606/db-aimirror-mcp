@@ -1,7 +1,5 @@
 import { z } from 'zod';
-
-const ok = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
-const err = (message) => ({ isError: true, content: [{ type: 'text', text: message }] });
+import { err, ok } from '../toolkit/common.js';
 
 const USER_SCHEMAS = `n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'`;
 
