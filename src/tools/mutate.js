@@ -1,16 +1,5 @@
 import { z } from 'zod';
-
-function ok(data) {
-  return { content: [{ type: 'text', text: JSON.stringify(data) }] };
-}
-
-function err(message) {
-  return { isError: true, content: [{ type: 'text', text: message }] };
-}
-
-function quoteIdent(name) {
-  return `"${String(name).replace(/"/g, '""')}"`;
-}
+import { err, ok, ident as quoteIdent } from '../toolkit/common.js';
 
 function buildSetClause(values, startIndex = 1) {
   const cols = Object.keys(values);

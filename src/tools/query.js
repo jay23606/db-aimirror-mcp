@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ALLOW_WRITE, MAX_ROWS, readOnlyLimited } from '../db.js';
 import { checkCost, stripComments } from '../safety/cost.js';
-import { describeError } from '../toolkit/common.js';
+import { describeError, err, ok, ident as quoteIdent } from '../toolkit/common.js';
 
 const csvCell = (v) => {
   if (v === null || v === undefined) return '';
@@ -12,18 +12,6 @@ const csvCell = (v) => {
 };
 const toCsv = (r) => [r.fields.map((f) => csvCell(f.name)), ...r.rows.map((row) => r.fields.map((f) => csvCell(row[f.name])))]
   .map((line) => line.join(',')).join('\n');
-
-function ok(data) {
-  return { content: [{ type: 'text', text: JSON.stringify(data) }] };
-}
-
-function err(message) {
-  return { isError: true, content: [{ type: 'text', text: message }] };
-}
-
-function quoteIdent(name) {
-  return `"${String(name).replace(/"/g, '""')}"`;
-}
 
 export function register(mcp, db) {
   mcp.tool(

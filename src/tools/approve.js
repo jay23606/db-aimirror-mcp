@@ -1,11 +1,9 @@
 import { z } from 'zod';
 import { askPerson, canAsk } from '../safety/ask.js';
 import { stripComments } from '../safety/cost.js';
+import { err, ok } from '../toolkit/common.js';
 
 const SAMPLE_ROWS = 5;
-
-const ok = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
-const err = (message) => ({ isError: true, content: [{ type: 'text', text: message }] });
 
 // Runs one statement in its own transaction. The connection is discarded
 // afterwards so that a SET cannot leak into later calls.
