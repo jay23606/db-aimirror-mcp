@@ -20,10 +20,9 @@ docker run --rm -p 3000:3000 ghcr.io/scalingwolf/db-aimirror-mcp:latest --demo
 
 Open `http://localhost:3000`. The questions and steps are prepared, but every query really runs. Settings for a real database are ignored in this mode.
 
-## Listed on Glama
+## Where it's listed
 
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-scalingwolf-db-aimirror-mcp-34a6227b/badge.svg)](https://www.tensorblock.co/mcp/servers/github-scalingwolf-db-aimirror-mcp-34a6227b)
-
 [![DB AI Mirror MCP on Glama](https://glama.ai/mcp/servers/scalingwolf/db-aimirror-mcp/badges/score.svg)](https://glama.ai/mcp/servers/scalingwolf/db-aimirror-mcp)
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/scalingwolf/db-aimirror-mcp)
 
@@ -349,6 +348,7 @@ There are [60 small tasks to pick from](https://github.com/scalingwolf/db-aimirr
 <a href="https://github.com/sathis2003"><img src="https://github.com/sathis2003.png?size=96" width="48" height="48" alt="sathis2003" title="sathis2003"></a>
 <a href="https://github.com/haseemajaz"><img src="https://github.com/haseemajaz.png?size=96" width="48" height="48" alt="haseemajaz" title="haseemajaz"></a>
 <a href="https://github.com/yowanda"><img src="https://github.com/yowanda.png?size=96" width="48" height="48" alt="yowanda" title="yowanda"></a>
+<a href="https://github.com/Shunmuga-2003"><img src="https://github.com/Shunmuga-2003.png?size=96" width="48" height="48" alt="Shunmuga-2003" title="Shunmuga-2003"></a>
 
 Everyone whose pull request is merged is added here.
 
