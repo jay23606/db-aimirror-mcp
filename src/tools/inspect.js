@@ -449,7 +449,7 @@ export function register(mcp, db) {
                  action_statement
           FROM information_schema.triggers
           ${where}
-          ORDER BY schema, table, name;
+          ORDER BY event_object_schema, event_object_table, trigger_name;
           `,
           params,
         );

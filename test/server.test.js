@@ -400,3 +400,41 @@ test('list_extensions includes available_version alongside existing fields', asy
   assert.deepEqual(Object.keys(plpgsql).sort(), ['available_version', 'name', 'schema', 'version']);
   assert.ok(typeof plpgsql.available_version === 'string' && plpgsql.available_version.length > 0);
 });
+
+test('list_triggers works with no filter, by schema, and by table', async () => {
+  await admin.query(`
+    DROP SCHEMA IF EXISTS mcp_test_other CASCADE;
+    CREATE SCHEMA mcp_test_other;
+    CREATE TABLE mcp_test.other_items (id serial PRIMARY KEY);
+    CREATE TABLE mcp_test_other.ext_items (id serial PRIMARY KEY);
+    CREATE FUNCTION mcp_test.noop_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+    CREATE TRIGGER trig_items BEFORE INSERT ON mcp_test.items FOR EACH ROW EXECUTE FUNCTION mcp_test.noop_trigger();
+    CREATE TRIGGER trig_other BEFORE INSERT ON mcp_test.other_items FOR EACH ROW EXECUTE FUNCTION mcp_test.noop_trigger();
+    CREATE TRIGGER trig_ext BEFORE INSERT ON mcp_test_other.ext_items FOR EACH ROW EXECUTE FUNCTION mcp_test.noop_trigger();
+  `);
+  try {
+    const parse = (r) => {
+      assert.ok(!r.isError, r.content[0].text);
+      return JSON.parse(r.content[0].text).triggers;
+    };
+
+    const all = parse(await ro.call('list_triggers', {}));
+    for (const name of ['trig_items', 'trig_other', 'trig_ext']) {
+      assert.ok(all.some((t) => t.name === name), `expected ${name} with no filter`);
+    }
+
+    const bySchema = parse(await ro.call('list_triggers', { schema: 'mcp_test' }));
+    assert.deepEqual(
+      bySchema.map((t) => `${t.schema}.${t.table}.${t.name}`),
+      ['mcp_test.items.trig_items', 'mcp_test.other_items.trig_other'],
+    );
+
+    const byTable = parse(await ro.call('list_triggers', { schema: 'mcp_test', table: 'items' }));
+    assert.deepEqual(
+      byTable.map((t) => `${t.schema}.${t.table}.${t.name}`),
+      ['mcp_test.items.trig_items'],
+    );
+  } finally {
+    await admin.query('DROP SCHEMA IF EXISTS mcp_test_other CASCADE');
+  }
+});
