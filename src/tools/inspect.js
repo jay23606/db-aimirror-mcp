@@ -358,29 +358,30 @@ export function register(mcp, db) {
 
   mcp.tool(
     'list_sequences',
-    'List sequences, the counters behind automatic ids, with their data type, start, minimum, maximum and step. '
-    + 'It does not return the current value: read last_value from pg_sequences through query for that. System and Supabase schemas are left out unless you name one.',
+    'List sequences, the counters behind automatic ids, with their data type, start, minimum, maximum, step and last value. '
+    + 'last_value is null when the sequence has not been used yet or when the current role cannot read it. System and Supabase schemas are left out unless you name one.',
     { schema: z.string().optional().describe('Only this schema. Leave it out for all your own schemas.') },
     async ({ schema }) => {
       try {
         const params = [];
-        let where = `sequence_schema NOT IN (${HIDDEN_SCHEMAS.map((s) => `'${s}'`).join(',')})`;
+        let where = `schemaname NOT IN (${HIDDEN_SCHEMAS.map((s) => `'${s}'`).join(',')})`;
         if (schema) {
           params.push(schema);
-          where = `sequence_schema = $1`;
+          where = `schemaname = $1`;
         }
         const r = await db.query(
           `
-          SELECT sequence_schema AS schema,
-                 sequence_name AS name,
-                 data_type,
+          SELECT schemaname AS schema,
+                 sequencename AS name,
+                 data_type::text AS data_type,
                  start_value,
-                 minimum_value,
-                 maximum_value,
-                 increment
-          FROM information_schema.sequences
+                 min_value AS minimum_value,
+                 max_value AS maximum_value,
+                 increment_by AS increment,
+                 last_value
+          FROM pg_sequences
           WHERE ${where}
-          ORDER BY sequence_schema, sequence_name;
+          ORDER BY schemaname, sequencename;
           `,
           params,
         );

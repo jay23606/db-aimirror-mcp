@@ -327,3 +327,52 @@ test('describe_table returns accurate composite FKs, handles duplicate constrain
     `);
   }
 });
+
+test('list_sequences returns last_value, or null when unused or unreadable', async () => {
+  await admin.query(`
+    DROP SEQUENCE IF EXISTS mcp_test.unused_seq;
+    DROP ROLE IF EXISTS mcp_test_seq_reader;
+    CREATE SEQUENCE mcp_test.unused_seq START 10 INCREMENT 2;
+    CREATE ROLE mcp_test_seq_reader LOGIN PASSWORD 'seq-pass';
+    GRANT USAGE ON SCHEMA mcp_test TO mcp_test_seq_reader;
+  `);
+
+  const readerUrl = new URL(DATABASE_URL);
+  readerUrl.username = 'mcp_test_seq_reader';
+  readerUrl.password = 'seq-pass';
+  const readerServer = await startServer(34104, { DATABASE_URL: readerUrl.toString() });
+
+  const parse = (r) => {
+    assert.ok(!r.isError, r.content[0].text);
+    return JSON.parse(r.content[0].text).sequences;
+  };
+
+  try {
+    const seqs = parse(await ro.call('list_sequences', { schema: 'mcp_test' }));
+    const used = seqs.find((s) => s.name === 'items_id_seq');
+    const unused = seqs.find((s) => s.name === 'unused_seq');
+    assert.ok(used, 'expected items_id_seq');
+    assert.ok(unused, 'expected unused_seq');
+    for (const key of ['schema', 'name', 'data_type', 'start_value', 'minimum_value', 'maximum_value', 'increment', 'last_value']) {
+      assert.ok(Object.hasOwn(used, key), `missing field ${key}`);
+    }
+    assert.equal(Number(used.last_value) >= 2, true, `expected used last_value >= 2, got ${used.last_value}`);
+    assert.equal(unused.start_value, '10');
+    assert.equal(unused.increment, '2');
+    assert.equal(unused.last_value, null);
+
+    // Role without USAGE/SELECT on the sequence gets last_value: null.
+    const readerSeqs = parse(await readerServer.call('list_sequences', { schema: 'mcp_test' }));
+    const readerUsed = readerSeqs.find((s) => s.name === 'items_id_seq');
+    assert.ok(readerUsed, 'expected items_id_seq visible in schema');
+    assert.equal(readerUsed.last_value, null);
+  } finally {
+    await readerServer.client?.close();
+    readerServer.child.kill();
+    await admin.query(`
+      REVOKE USAGE ON SCHEMA mcp_test FROM mcp_test_seq_reader;
+      DROP ROLE IF EXISTS mcp_test_seq_reader;
+      DROP SEQUENCE IF EXISTS mcp_test.unused_seq;
+    `);
+  }
+});
