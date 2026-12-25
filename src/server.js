@@ -157,7 +157,8 @@ app.post('/message', async (req, res) => {
   const sessionId = req.query.sessionId;
   const transport = sseTransports.get(sessionId);
   if (!transport) {
-    return res.status(400).send(`No active SSE transport for sessionId=${sessionId}`);
+    // Plain text, and without the id: a browser must not read what a visitor sent as a page.
+    return res.status(400).type('text/plain').send('No active SSE session with this sessionId. Open GET /sse again.');
   }
   await transport.handlePostMessage(req, res);
 });
