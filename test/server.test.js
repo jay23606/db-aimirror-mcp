@@ -63,6 +63,13 @@ test('API key in the query string is never logged', async () => {
   assert.doesNotMatch(ro.log, /super-secret-value/);
 });
 
+test('an error about a session never repeats what the visitor sent', async () => {
+  const res = await fetch('http://127.0.0.1:34101/message?sessionId=%3Cscript%3Ealert(1)%3C/script%3E', { method: 'POST' });
+  assert.equal(res.status, 400);
+  assert.match(res.headers.get('content-type'), /^text\/plain/);
+  assert.doesNotMatch(await res.text(), /script/);
+});
+
 test('write tools are only registered when ALLOW_WRITE=true', async () => {
   const names = async (s) => (await s.client.listTools()).tools.map((t) => t.name);
   const a = await names(ro), b = await names(rw);
